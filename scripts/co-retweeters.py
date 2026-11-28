@@ -60,23 +60,37 @@ def get_RTs(base_path, prefix, min_RTs, max_RTs, min_cocurrencias):
   )
   # Crear columna target extrayendo lo que va después de "status/"
   retweets["target"] = retweets["url"].str.replace(r".*status/", "", regex=True)
-  # Usuario retuiteado: se extrae de la URL y, si no se puede, de user_retweeted
+  # Usuario retuiteado, por orden de preferencia:
+  #   1. el de la URL (twitter.com/<usuario>/status/...)
+  #   2. el autor del tweet en <prefix>.csv (columnas id y username)
+  #   3. la columna user_retweeted
+  # Algunas descargas ponen "user" o "i" en lugar del usuario (x.com/user/status/...
+  # y user_retweeted = "user"); esos valores se tratan como desconocidos
+  no_usuario = ["user", "i"]
   retweets["user_target"] = retweets["url"].str.extract(
     r"(?:twitter|x)\.com/([^/]+)/status",
     expand=False
    )
+  retweets.loc[retweets["user_target"].isin(no_usuario), "user_target"] = pd.NA
+  tweets_file = os.path.join(base_path, f'{prefix}.csv')
+  tweets = None
+  if os.path.exists(tweets_file):
+    tweets = pd.read_csv(tweets_file, dtype=str, usecols=lambda c: c in ["id", "username"])
+    if "username" in tweets.columns and retweets["user_target"].isna().any():
+      autores = tweets.dropna().drop_duplicates(subset="id").set_index("id")["username"]
+      retweets["user_target"] = retweets["user_target"].fillna(retweets["target"].map(autores))
   if "user_retweeted" in retweets.columns:
-    retweets["user_target"] = retweets["user_target"].fillna(retweets["user_retweeted"])
+    user_retweeted = retweets["user_retweeted"].where(~retweets["user_retweeted"].isin(no_usuario))
+    retweets["user_target"] = retweets["user_target"].fillna(user_retweeted)
   # Seleccionar columnas finales
   retweets = retweets[["origin", "target", "user_target"]].dropna(subset=["origin", "target"])
 
   KPIs_raw = calcular_KPIs(retweets)
   # n_tweets original: total de tweets del fichero <prefix>.csv, no solo
   # los que tienen algún RT. Si no existe, se queda el de los RTs
-  tweets_file = os.path.join(base_path, f'{prefix}.csv')
-  if os.path.exists(tweets_file):
-    ids = pd.read_csv(tweets_file, dtype=str, usecols=["id"])["id"]
-    KPIs_raw["n_tweets"] = int(ids.dropna().nunique())
+  if tweets is not None:
+    KPIs_raw["n_tweets"] = int(tweets["id"].dropna().nunique())
+    del tweets
   # RTs recibidos por cada beneficiario en el dataset completo
   users_target_count = contar(retweets["user_target"], "user_target")
 
